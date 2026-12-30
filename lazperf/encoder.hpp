@@ -96,6 +96,8 @@
 #ifndef __encoder_hpp__
 #define __encoder_hpp__
 
+#include <algorithm>
+#include <cassert>
 #include <memory>
 
 #include "coderbase.hpp"
@@ -151,12 +153,6 @@ public:
         if (init_base > base)                         // overflow = carry
             propagate_carry();
         renorm_enc_interval();                        // renormalization = output last bytes
-
-        if (endbyte != endbuffer)
-        {
-            assert(outbyte < outbuffer + AC_BUFFER_SIZE);
-            outstream.putBytes(outbuffer + AC_BUFFER_SIZE, AC_BUFFER_SIZE);
-        }
 
         //ABELL - We control the buffer size. This calculation should never be
         //  negative and we shouldn't need 64 bits.
@@ -333,54 +329,41 @@ private:
     {
         valid = v;
         outbuffer = new uint8_t[2*AC_BUFFER_SIZE];
-        endbuffer = outbuffer + 2 * AC_BUFFER_SIZE;
 
         base   = 0;
         length = AC__MaxLength;
         outbyte = outbuffer;
-        endbyte = endbuffer;
+        endbyte = outbuffer + 2 * AC_BUFFER_SIZE;
     }
 
     void init(const arithmetic<TOutStream>& src)
     {
         valid = src.valid;
-        outbuffer = new uint8_t[2*AC_BUFFER_SIZE];
-        endbuffer = outbuffer + 2 * AC_BUFFER_SIZE;
+        outbuffer = new uint8_t[src.endbyte - src.outbuffer];
 
         base   = src.base;
         length = src.length;
-        outbyte = outbuffer + (src.outbyte - src.outbuffer);
+        outbyte = std::copy(src.outbuffer, src.outbyte, outbuffer);
         endbyte = outbuffer + (src.endbyte - src.outbuffer);
     }
 
     void propagate_carry()
     {
-        uint8_t *b;
-
-        if (outbyte == outbuffer)
-            b = endbuffer - 1;
-        else
-            b = outbyte - 1;
+        // manage_outbuffer() always keeps the byte that stops the carry.
+        uint8_t *b = outbyte - 1;
         while (*b == 0xFFU)
         {
-            *b = 0;
-            if (b == outbuffer)
-                b = endbuffer - 1;
-            else
-                b--;
+            *b-- = 0;
             assert(outbuffer <= b);
-            assert(b < endbuffer);
-            assert(outbyte < endbuffer);
         }
-    ++*b;
-}
+        ++*b;
+    }
 
 void renorm_enc_interval()
 {
     do
     {                                          // output and discard top byte
         assert(outbuffer <= outbyte);
-        assert(outbyte < endbuffer);
         assert(outbyte < endbyte);
 
         *outbyte++ = (uint8_t)(base >> 24);
@@ -390,21 +373,36 @@ void renorm_enc_interval()
     } while ((length <<= 8) < AC__MinLength);        // length multiplied by 256
 }
 
+// Called when the buffer is full. A later carry can still change the last byte
+// that isn't 0xFF and all the 0xFF bytes after it, however many there are. Write out
+// only what comes before that byte. If that's nothing, make the buffer larger.
 void manage_outbuffer()
 {
-    if (outbyte == endbuffer)
-        outbyte = outbuffer;
-    outstream.putBytes(outbyte, AC_BUFFER_SIZE);
-    endbyte = outbyte + AC_BUFFER_SIZE;
-    assert(endbyte > outbyte);
-    assert(outbyte < endbuffer);
+    uint8_t *keep = outbyte - 1;
+    while (keep > outbuffer && *keep == 0xFFU)
+        --keep;
+
+    if (keep > outbuffer)
+    {
+        outstream.putBytes(outbuffer, keep - outbuffer);
+        outbyte = std::copy(keep, outbyte, outbuffer);
+    }
+    else
+    {
+        size_t size = endbyte - outbuffer;
+        uint8_t *newbuffer = new uint8_t[2 * size];
+        outbyte = std::copy(outbuffer, outbyte, newbuffer);
+        delete [] outbuffer;
+        outbuffer = newbuffer;
+        endbyte = outbuffer + 2 * size;
+    }
+    assert(outbyte < endbyte);
 }
 
 arithmetic<TOutStream>& operator = (const arithmetic<TOutStream>&) = delete;
 
 private:
     uint8_t* outbuffer;
-    uint8_t* endbuffer;
     uint8_t* outbyte;
     uint8_t* endbyte;
     uint32_t base, value, length;

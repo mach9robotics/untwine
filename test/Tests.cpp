@@ -4,6 +4,7 @@
 #include <filesystem>
 
 #include <lazperf/readers.hpp>
+#include <lazperf/writers.hpp>
 #include <lazperf/las.hpp>
 
 #include "Stats.hpp"
@@ -329,6 +330,54 @@ void verifyStats(const std::filesystem::path& file1, const std::filesystem::path
     }
 
     verifyStats(s1, s2);
+}
+
+// A carry in the arithmetic encoder has to reach every byte that it changes, no matter how
+// long the run of 0xFF bytes before it is. The encoder used to lose a carry across a run of
+// more than 1024 bytes, which left a chunk that was unreadable or read back as other values.
+// These are the user data values, as (value, count), of two chunks that were damaged this way.
+TEST(Lazperf, longCarry)
+{
+    using Runs = std::vector<std::pair<int, int>>;
+
+    const int Format = 7;
+    const size_t PointSize = lazperf::baseCount(Format);
+    const size_t ReturnsPos = 14;
+    const size_t UserDataPos = 17;
+
+    auto roundTrip = [&](const Runs& runs)
+    {
+        std::vector<char> point(PointSize);
+        point[ReturnsPos] = 0x11;  // Return 1 of 1.
+
+        lazperf::writer::chunk_compressor compressor(Format, 0);
+        for (const auto& [value, count] : runs)
+        {
+            point[UserDataPos] = (char)value;
+            for (int i = 0; i < count; ++i)
+                compressor.compress(point.data());
+        }
+        std::vector<unsigned char> chunk = compressor.done();
+
+        lazperf::reader::chunk_decompressor decompressor(Format, 0,
+            reinterpret_cast<const char *>(chunk.data()));
+        std::vector<char> out(PointSize);
+        size_t bad = 0;
+        for (const auto& [value, count] : runs)
+        {
+            point[UserDataPos] = (char)value;
+            for (int i = 0; i < count; ++i)
+            {
+                decompressor.decompress(out.data());
+                if (out != point)
+                    bad++;
+            }
+        }
+        return bad;
+    };
+
+    EXPECT_EQ(roundTrip({{2, 1070}, {6, 15113}, {7, 1731}, {8, 6722}}), 0u);
+    EXPECT_EQ(roundTrip({{1, 38532}, {2, 2187}, {7, 919}, {8, 154}}), 0u);
 }
 
 TEST(Untwine, t1)
