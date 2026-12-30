@@ -6,6 +6,10 @@ set(GOOGLETEST_VERSION 1.12.1)
 option(gtest_force_shared_crt "Always use shared Visual C++ run-time DLL" ON)
 
 add_subdirectory(gtest)
+# gtest marks its include dir as a system one, which moves it after any system dir
+# that the compiler adds by itself. Conda's clang adds one with another gtest version
+# in it, and those headers don't match the bundled libgtest.a. Make it a normal dir.
+set_property(TARGET gtest PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "")
 
 ###############################################################################
 # Add a test target.
